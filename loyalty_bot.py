@@ -419,7 +419,7 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not isinstance(data, str):
         return
     if CRM and (data.startswith("admin_") or data.startswith("s:") and
-                data.split(":")[1] in ("queue", "view", "files", "move", "report", "price", "scan", "returns", "reason", "refund")):
+                data.split(":")[1] in ("queue", "view", "files", "move", "report", "price", "scan", "returns", "reason", "refund", "offer", "editoffer", "saveoffer", "pauseoffer")):
         await refresh_roles()
     if data.startswith("s:"):
         if not CRM:
@@ -546,7 +546,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "Личный кабинет":
         await cabinet(update.message, context, user)
         return
-    if CRM and (data.get("admin_mode") or data.get("mode") in ("price", "reason", "scan")):
+    if CRM and (data.get("admin_mode") or data.get("mode") in ("price", "reason", "scan", "offer")):
         await refresh_roles()
     if data.get("mode") == "scan" and user.id in ADMIN_IDS:
         number = st.scan(context.bot_data.setdefault("codes", {}), text)

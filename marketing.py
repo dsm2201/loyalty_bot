@@ -25,10 +25,8 @@ def campaign(today, client, purchases, prefs, config):
         return "feedback", cycle, "Как прошёл ваш визит в ФотоХимки? Поделитесь впечатлениями о качестве и обслуживании."
     if age == 30 and balance > 0:
         return "balance", cycle, f"На вашем счёте {balance:.2f} бонусов. При следующем заказе покажите карту из личного кабинета, чтобы использовать их."
-    if age == 60:
-        offer = config.get("offer_60", "").strip() or (
-            "Хотите напечатать любимые фотографии? Откройте «Печать фотографий» в личном кабинете. "
-            "Выберите формат и бумагу, а мастер уточнит детали до печати. Ваш баланс — {balance} бонусов.")
+    if age == 60 and config.get("offer_60", "").strip():
+        offer = config["offer_60"].strip()
         return "offer", cycle, offer.replace("{balance}", f"{balance:.2f}")[:3000]
     if age == 1 and len(purchases) == 1:
         return "welcome", cycle, f"Спасибо за первую покупку! Баланс — {balance:.2f} бонусов. В личном кабинете можно открыть карту, посмотреть историю и заказать печать."

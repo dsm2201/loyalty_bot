@@ -110,7 +110,7 @@ class StudioTests(TestCase):
             rule=marketing.campaign(day,self.client,self.txs[:1],{"consent":"on"},{"offer_60":"Привет"})
             self.assertEqual(rule[0],expected)
             self.assertIsNone(marketing.campaign(day,self.client,self.txs[:1],{"consent":"off"},{}))
-        self.assertIn("145.00", marketing.campaign(day,self.client,self.txs[:1],{"consent":"on"},{})[2])
+        self.assertIsNone(marketing.campaign(day,self.client,self.txs[:1],{"consent":"on"},{}))
         self.assertEqual(marketing.campaign(day,self.client,[],{"consent":"on","birthday":day.strftime("%d.%m")},{})[0],"birthday")
 
     def test_birthday_award(self):
@@ -207,3 +207,16 @@ class DialogTests(IsolatedAsyncioTestCase):
         self.msg.reply_photo.assert_not_awaited()
         await self.click("s:move:ab:work")
         self.assertEqual(st.get_order(self.tabs["orders"],"ab")[1]["status"],"new")
+
+    async def test_offer(self):
+        self.tabs["config"].append_row(["offer_60",""])
+        await self.click("s:editoffer")
+        self.assertNotIn("mode", self.ctx.user_data)
+        self.u.id=43
+        await self.click("s:editoffer")
+        await self.write("Баланс {balance}")
+        key = self.ctx.user_data["token"]
+        await self.click("s:saveoffer:"+key)
+        self.assertEqual(self.tabs["config"].get_all_values.return_value[-1][1],"Баланс {balance}")
+        await self.click("s:pauseoffer")
+        self.assertEqual(self.tabs["config"].get_all_values.return_value[-1][1],"")

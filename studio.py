@@ -38,7 +38,7 @@ def setup(doc):
         ("orders", "print_orders", ORDERS, []),
         ("prefs", "messages", PREFS, []),
         ("events", "message_log", EVENTS, []),
-        ("config", "studio_settings", CONFIG, [["offer_60", ""], ["birthday_bonus", "0"], ["owner_id", ""], ["staff_id", ""]])
+        ("config", "studio_settings", CONFIG, [["offer_60", ""], ["birthday_bonus", "100"], ["owner_id", ""], ["staff_id", ""]])
     ]}
 
 
@@ -193,3 +193,11 @@ def settings(row):
             "и напоминания о балансе. Уведомления о заказах и чеках приходят отдельно.",
             K([button("Отключить" if enabled else "Согласен получать сообщения", "off" if enabled else "on"),
                button("Указать день рождения", "birthday"), button("Удалить дату", "erase")]))
+
+
+
+def update_offer(ws, text):
+    matches = [i for i, row in db.records(ws, CONFIG) if row["key"] == "offer_60"]
+    if len(matches) != 1:
+        raise db.Invalid("Проверьте строку offer_60 в studio_settings.")
+    ws.update(range_name=f"B{matches[0]}", values=[[text]], raw=True)

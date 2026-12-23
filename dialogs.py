@@ -15,6 +15,7 @@ def staff_menu(owner):
     rows = [btn("📦 Очередь печати", "queue:0"), btn("Считать код карты", "scan")]
     if owner:
         rows.append(btn("📊 Отчёты", "report:day"))
+        rows.append(btn("💌 Предложение через 60 дней", "offer"))
     return K(rows)
 
 
@@ -99,6 +100,13 @@ class Studio:
             await msg.reply_text(st.details(row), reply_markup=st.controls(row, True))
             if await self.announce(ctx, row, False):
                 await msg.reply_text("Не удалось уведомить клиента. Свяжитесь с ним до печати.")
+        elif mode == "offer" and uid == self.owner:
+            if not 1 <= len(value) <= 2500:
+                raise db.Invalid("От 1 до 2500 символов.")
+            code = secrets.token_hex(6)
+            data.update(mode="final", offer=value, token=code)
+            await msg.reply_text("Пример для клиента с 150 бонусами\n\n" + value.replace("{balance}", "150.00"),
+                                 reply_markup=K([btn("Сохранить без отправки сейчас", "saveoffer:" + code)]))
         elif mode == "reason" and uid == self.owner:
             draft = data["refund"]
             if not 3 <= len(value) <= 160:
@@ -118,7 +126,7 @@ class Studio:
         uid, msg, data = update.effective_user.id, update.callback_query.message, ctx.user_data
         action, *args = command.split(":")
         staff = uid in self.staff
-        if action in ("report", "returns", "reason", "refund"):
+        if action in ("report", "returns", "reason", "refund", "offer", "editoffer", "saveoffer", "pauseoffer"):
             if uid != self.owner:
                 raise db.Invalid("Эта функция доступна владельцу.")
             await self.management(msg, data, uid, action, args)
@@ -229,7 +237,23 @@ class Studio:
             raise db.Invalid("Этот шаг уже пройден. Для выхода используйте /cancel.")
 
     async def management(self, msg, data, uid, action, args):
-        if action == "report":
+        if action == "offer":
+            config = dict((row["key"], row.get("value", "")) for _, row in await to_thread(db.records, self.tabs["config"], st.CONFIG))
+            body = config.get("offer_60") or "Выключено"
+            await msg.reply_text("Предложение через 60 дней без покупок · только по согласию\n\n" + body[:2500],
+                                 reply_markup=K([btn("Задать текст", "editoffer"), btn("Выключить", "pauseoffer")]))
+        elif action == "editoffer":
+            data.clear()
+            data["mode"] = "offer"
+            await msg.reply_text("Введите текст. Вместо {balance} бот подставит баланс клиента. Отмена — /cancel.")
+        elif action in ("saveoffer", "pauseoffer"):
+            if action == "saveoffer" and (not args or data.get("token") != args[0] or not data.get("offer")):
+                raise db.Invalid("Черновик устарел.")
+            text = data["offer"] if action == "saveoffer" else ""
+            await to_thread(st.update_offer, self.tabs["config"], text)
+            data.clear()
+            await msg.reply_text("Предложение сохранено." if text else "Предложение отключено.")
+        elif action == "report":
             rows = await to_thread(db.records, self.ledger, db.TX)
             await msg.reply_text(fin.report([r for _,r in rows], args[0], datetime.now(fin.MSK).date()),
                                  reply_markup=owner_menu())
