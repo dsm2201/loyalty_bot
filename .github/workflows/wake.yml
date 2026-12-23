@@ -1,21 +1,40 @@
 name: Wake studio
 on:
   schedule:
-    - cron: '54 7 * * *'
+    # UTC. First probe at 07:54 MSK, then every six minutes during the day.
+    - cron: '54 4 * * *'
+    - cron: '3,9,15,21,27,33,39,45,51,57 5-18 * * *'
   workflow_dispatch:
+
 permissions: {}
+concurrency:
+  group: studio-availability
+  cancel-in-progress: false
+
 jobs:
   wake:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Wake Render before 11 am Moscow time
+      - name: Check that the studio Telegram webhook is serving requests
         shell: bash
         run: |
+          # Skip delayed runs after closing. A manual check is always allowed.
+          now=$(TZ=Europe/Moscow date +%H%M)
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && (( 10#$now < 754 || 10#$now >= 2200 )); then
+            echo "Outside studio hours ($now Moscow time)"
+            exit 0
+          fi
+
           for attempt in 1 2 3; do
-            code=$(curl --silent --show-error --max-time 80 --output /dev/null --write-out '%{http_code}' https://tarot-bot-o407.onrender.com/telegram) || code=000
-            echo "Render GET returned $code"
+            result=$(curl --silent --show-error --connect-timeout 10 --max-time 80 \
+              --output /dev/null --write-out '%{http_code} %{time_total}' \
+              https://tarot-bot-o407.onrender.com/telegram) || result='000 timeout'
+            read -r code elapsed <<< "$result"
+            echo "Probe $attempt: HTTP $code in $elapsed seconds"
+            # python-telegram-bot accepts POST only. GET cannot create an update.
             if [[ "$code" == 405 ]]; then exit 0; fi
             sleep 5
           done
+          echo "::error::Render did not return the expected webhook response"
           exit 1
