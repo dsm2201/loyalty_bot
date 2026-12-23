@@ -1,9 +1,9 @@
 name: Wake studio
 on:
   schedule:
-    # UTC. First probe at 07:54 MSK, then every six minutes during the day.
-    - cron: '54 4 * * *'
-    - cron: '3,9,15,21,27,33,39,45,51,57 5-18 * * *'
+    # UTC. First probe at 09:54 MSK, then every six minutes during the day.
+    - cron: '54 6 * * *'
+    - cron: '3,9,15,21,27,33,39,45,51,57 7-16 * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -21,7 +21,7 @@ jobs:
         run: |
           # Skip delayed runs after closing. A manual check is always allowed.
           now=$(TZ=Europe/Moscow date +%H%M)
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && (( 10#$now < 754 || 10#$now >= 2200 )); then
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && (( 10#$now < 954 || 10#$now >= 2000 )); then
             echo "Outside studio hours ($now Moscow time)"
             exit 0
           fi
