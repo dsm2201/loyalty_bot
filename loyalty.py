@@ -1,7 +1,20 @@
 """Правила бонусной программы и запись чека в Google Sheets."""
 import re
+from threading import RLock
+from functools import wraps
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_EVEN
+
+
+_ledger_lock = RLock()
+
+
+def serialized(fn):
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        with _ledger_lock:
+            return fn(*args, **kwargs)
+    return locked
 
 
 class Invalid(ValueError):
@@ -154,6 +167,7 @@ def quote(client, total, spend, review=False):
                 balance=balance - spend + earned, level=level(turnover + paid)[0])
 
 
+@serialized
 def commit(doc, clients, transactions, draft):
     """Перечитываем профиль и записываем баланс и журнал одним batchUpdate."""
     key = draft["phone"]
@@ -171,6 +185,7 @@ def commit(doc, clients, transactions, draft):
     if result != draft["result"]:
         raise Invalid("Расчёт изменился. Откройте /admin заново.")
     now = utc()
+    tag += " actor=" + str(draft.get("actor", ""))
     rows = []
     if result["spend"]:
         rows.append(cells([key, "redeem", 0, -result["spend"], now, "Списание " + tag]))

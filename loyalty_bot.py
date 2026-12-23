@@ -5,6 +5,10 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import loyalty as db
+import dialogs
+import finance as fin
+import studio as st
+import marketing
 
 from telegram import (
     Update,
@@ -30,6 +34,10 @@ from gspread.auth import service_account_from_dict
 # === ENV НАСТРОЙКИ ===
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()]
+
+BASE_STAFF = tuple(ADMIN_IDS)
+OWNER = None
+CRM = None
 
 GSSERVICEJSON = os.getenv("GSSERVICEJSON")  # JSON ключ сервис-аккаунта
 GSSHEETID = os.getenv("GSSHEETID")          # ID таблицы в Google Sheets
@@ -156,7 +164,7 @@ async def contact(update, context):
 @guarded
 async def cancel(update, context):
     context.user_data.clear()
-    await update.message.reply_text("Действие отменено.", reply_markup=get_client_reply_keyboard())
+    await update.message.reply_text("Ввод отменён. Принятые заказы можно отменить через «Мои заказы» до начала печати.", reply_markup=get_client_reply_keyboard())
 
 
 async def show_history(message, number, count):
@@ -164,7 +172,7 @@ async def show_history(message, number, count):
     if not rows:
         await message.reply_text("По этому счёту пока нет операций.")
         return
-    labels = {"purchase": "Покупка", "redeem": "Списание", "promo_review": "Отзыв"}
+    labels = {"purchase": "Покупка", "redeem": "Списание", "promo_review": "Отзыв", "refund": "Возврат", "birthday": "День рождения"}
     result = ["История операций · Москва"]
     for row in rows:
         try:
@@ -223,6 +231,9 @@ def format_client_cabinet(client, phone: str) -> str:
         need = max(0, 10000 - turnover)
         next_level_line = f"Следующий уровень — ЗОЛОТО (осталось потратить {need:.2f} рублей)."
 
+    threshold = 30000 if turnover >= 10000 else 10000
+    filled = min(10, int(turnover * 10 / threshold))
+    bar = "▰" * filled + "▱" * (10 - filled)
     text = (
         f"{name}, добро пожаловать в ваш личный кабинет программы лояльности 📸\n\n"
         f"Телефон: {phone}\n"
@@ -230,7 +241,7 @@ def format_client_cabinet(client, phone: str) -> str:
         f"Бонусный счёт: {bonus:.2f} бонусов\n\n"
         f"{lvl_text}\n"
         "Начисление рассчитывается с суммы после списания бонусов.\n"
-        f"{next_level_line}\n\n"
+        f"{bar} {min(100, int(turnover*100/threshold))}%\n{next_level_line}\n\n"
         "Каждая печать фото, ксерокс, скан или другая услуга в ателье — это ещё один шаг к новым бонусам.\n"
         "Вы можете копить их и списывать частично за услуги 😉"
     )
@@ -238,6 +249,10 @@ def format_client_cabinet(client, phone: str) -> str:
 
 def get_cabinet_keyboard() -> InlineKeyboardMarkup:
     keyboard = [
+        st.button("🖨 Печать фотографий", "print"),
+        st.button("📦 Мои заказы", "mine"),
+        st.button("🎫 Показать карту", "card"),
+        st.button("🔔 Напоминания и день рождения", "settings"),
         [InlineKeyboardButton("📜 История", callback_data="history")],
         [InlineKeyboardButton("📸 Перейти в канал", url="https://t.me/photo_himki_life")],
         [InlineKeyboardButton("📂 Отправить файл", callback_data="send_file")],
@@ -256,6 +271,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Приветствие клиента."""
     context.user_data.clear()
 
+    if getattr(context, "args", None) and context.args[0].startswith("card_"):
+        await refresh_roles()
+        if update.effective_user.id not in ADMIN_IDS:
+            raise db.Invalid("Показать этот код нужно сотруднику ателье.")
+        number = st.scan(context.bot_data.setdefault("codes", {}), context.args[0][5:])
+        await show_profile(update, context, number)
+        return
     inline_kb = [
         [InlineKeyboardButton("🔐 Открыть личный кабинет", callback_data="cabinet_open")],
         [InlineKeyboardButton("Обработка персональных данных", callback_data="pdn_info")],
@@ -291,16 +313,34 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=get_client_reply_keyboard(),
         )
 
+def roles(ws):
+    config = {r["key"]: r.get("value", "") for _, r in db.records(ws, st.CONFIG)}
+    owner = int(os.getenv("OWNER_ID") or config.get("owner_id") or 0) or None
+    extra = int(config.get("staff_id") or 0)
+    staff = list(dict.fromkeys(i for i in (*BASE_STAFF, owner, extra) if i and i > 0))
+    return owner, staff
+
+
+async def refresh_roles():
+    global OWNER
+    if CRM:
+        owner, staff = await asyncio.to_thread(roles, CRM.tabs["config"])
+        OWNER = CRM.owner = owner
+        ADMIN_IDS[:] = staff
+
+
 @guarded
 async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await refresh_roles()
     user = update.effective_user
     context.user_data.clear()
     if user.id not in ADMIN_IDS:
         await update.message.reply_text("⛔️ Доступ запрещён.")
         return
     await update.message.reply_text(
-        "🔑 Админ-режим.\n"
-        "Отправьте номер клиента из 10 цифр или с префиксом +7 или 8. Отмена — /cancel."
+        ("🔑 Владелец.\n" if user.id == OWNER else "🔑 Рабочая касса.\n")
+        + "Отправьте номер клиента из 10 цифр или с префиксом +7 или 8. Отмена — /cancel.",
+        reply_markup=dialogs.staff_menu(user.id == OWNER) if CRM else None
     )
     context.user_data["admin_mode"] = True
     context.user_data["admin_step"] = "await_phone"
@@ -338,6 +378,7 @@ async def checkout(query, context, action):
         if operation == "admin_cancel":
             await query.edit_message_text("Операция отменена. Новый клиент — /admin.")
             return
+        draft["actor"] = query.from_user.id
         result = await asyncio.to_thread(db.commit, GS_SHEET, CLIENTS_WS, TX_WS, draft)
         summary = (f"Фото Химки · {'Отзыв' if draft['review'] else 'Покупка'}\n"
                    f"Оплачено {result['paid']:.2f} ₽ · списано {result['spend']:.2f}\n"
@@ -377,6 +418,14 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not isinstance(data, str):
         return
+    if CRM and (data.startswith("admin_") or data.startswith("s:") and
+                data.split(":")[1] in ("queue", "view", "files", "move", "report", "price", "scan", "returns", "reason", "refund")):
+        await refresh_roles()
+    if data.startswith("s:"):
+        if not CRM:
+            raise db.Invalid("Раздел временно недоступен. Попробуйте позже.")
+        await CRM.callback(update, context, data[2:])
+        return
     if data.startswith("admin_"):
         if user.id not in ADMIN_IDS or not context.user_data.get("admin_mode"):
             raise db.Invalid("Доступ закрыт. Для входа сотрудника используйте /admin.")
@@ -405,6 +454,8 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "в защищённых сервисах (в том числе Google Sheets) с ограниченным доступом. "
             "Данные используются только для работы программы лояльности «Фото Химки», "
             "отображения кабинета и истории покупок. Сервис работает на Render. "
+            "Для печати сохраняются параметры заказа и ссылки на файлы Telegram до выдачи или отмены. "
+            "Копии в чатах остаются. День и месяц рождения и согласие на рассылки указываются добровольно. "
             "Для уточнения или удаления данных обратитесь в ателье."
         )
         return
@@ -441,6 +492,9 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
 
+    if context.user_data.get("mode") == "upload":
+        await dialogs.file(update.message, context.user_data)
+        return
     mode = context.user_data.get("upload")
     if not mode:
         raise db.Invalid("Сначала выберите отправку файла или отзыва в личном кабинете.")
@@ -461,6 +515,26 @@ async def handle_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("upload", None)
     await update.message.reply_text("Скриншот передан на проверку." if mode == "review" else "Файл передан мастеру.")
 
+async def show_profile(update, context, number):
+    data = context.user_data
+    data.clear()
+    client = await asyncio.to_thread(profile, number)
+    data["admin_mode"] = True
+    key = secrets.token_hex(8)
+    data.update(admin_client_phone=number, session=key, admin_step="menu")
+    keyboard = [[InlineKeyboardButton(label, callback_data=action + ":" + key)] for label, action in (
+        ("🧾 Покупка / списание", "admin_purchase"),
+        ("📜 История", "admin_history"),
+        ("🎁 Проверенный отзыв +100", "admin_bonus_review"))]
+    if update.effective_user.id == OWNER and CRM:
+        keyboard.append(st.button("↩ Полный возврат", "returns:" + key + ":0"))
+    await update.message.reply_text(
+        f"{client.get('name') or 'Клиент'} · {number}\nУровень {client['level']}\n"
+        f"Оборот {client['turnover']:.2f} ₽ · баланс {client['bonus_balance']:.2f}",
+        reply_markup=InlineKeyboardMarkup(keyboard))
+    return
+
+
 @guarded
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработка текстовых сообщений (телефон, суммы и т.д.)."""
@@ -472,23 +546,22 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "Личный кабинет":
         await cabinet(update.message, context, user)
         return
+    if CRM and (data.get("admin_mode") or data.get("mode") in ("price", "reason", "scan")):
+        await refresh_roles()
+    if data.get("mode") == "scan" and user.id in ADMIN_IDS:
+        number = st.scan(context.bot_data.setdefault("codes", {}), text)
+        await show_profile(update, context, number)
+        return
+    if data.get("mode") and CRM:
+        await CRM.text(update, context)
+        return
     if data.get("contact"):
         raise db.Invalid("Воспользуйтесь кнопкой «Поделиться номером». Ввод номера текстом не подходит.")
     if data.get("admin_mode") and user.id in ADMIN_IDS:
         step = data["admin_step"]
         if step == "await_phone":
             number = db.phone(text)
-            client = await asyncio.to_thread(profile, number)
-            key = secrets.token_hex(8)
-            data.update(admin_client_phone=number, session=key, admin_step="menu")
-            keyboard = [[InlineKeyboardButton(label, callback_data=action + ":" + key)] for label, action in (
-                ("🧾 Покупка / списание", "admin_purchase"),
-                ("📜 История", "admin_history"),
-                ("🎁 Проверенный отзыв +100", "admin_bonus_review"))]
-            await update.message.reply_text(
-                f"{client.get('name') or 'Клиент'} · {number}\nУровень {client['level']}\n"
-                f"Оборот {client['turnover']:.2f} ₽ · баланс {client['bonus_balance']:.2f}",
-                reply_markup=InlineKeyboardMarkup(keyboard))
+            await show_profile(update, context, number)
             return
         if step == "total":
             total = db.money(text, positive=True)
@@ -519,7 +592,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # === MAIN ===
 
+@guarded
+async def identity(update, context):
+    uid = update.effective_user.id
+    role = "владелец" if uid == OWNER else "касса" if uid in ADMIN_IDS else "клиент"
+    await update.message.reply_text(f"Ваш Telegram ID — {uid}\nДоступ — {role}.")
+
+
+async def reminders(context):
+    await marketing.run(context.bot, CRM.tabs, CLIENTS_WS, TX_WS, TG_LINKS_WS, YANDEX_REVIEW_URL, GS_SHEET)
+
+
 def main():
+    global OWNER, CRM
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN is not set in environment")
 
@@ -530,12 +615,27 @@ def main():
     if GS_SHEET is None:
         raise RuntimeError("Google Sheets is not configured")
 
+    try:
+        tabs = st.setup(GS_SHEET)
+        OWNER, staff = roles(tabs["config"])
+        ADMIN_IDS[:] = staff
+        CRM = dialogs.Studio(GS_SHEET, CLIENTS_WS, TX_WS, TG_LINKS_WS, ADMIN_IDS, OWNER, tabs)
+        print("Studio ready", flush=True)
+    except Exception as exc:
+        print("Studio unavailable:", type(exc).__name__, flush=True)
+
     application = Application.builder().token(BOT_TOKEN).build()
 
+    if CRM:
+        application.job_queue.run_daily(reminders, time=datetime.min.replace(hour=8, tzinfo=timezone.utc).timetz())
+        now = datetime.now(fin.MSK)
+        if now.hour == 11 and now.minute < 30:
+            application.job_queue.run_once(reminders, when=10)
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("cancel", cancel))
     application.add_handler(MessageHandler(filters.CONTACT, contact))
     application.add_handler(CommandHandler("admin", admin))
+    application.add_handler(CommandHandler("id", identity))
     application.add_handler(CallbackQueryHandler(button))
     application.add_handler(MessageHandler(
         (filters.PHOTO | filters.Document.ALL | filters.VIDEO) & ~filters.COMMAND,

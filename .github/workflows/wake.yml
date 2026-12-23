@@ -1,0 +1,21 @@
+name: Wake studio
+on:
+  schedule:
+    - cron: '54 7 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake Render before 11 am Moscow time
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            code=$(curl --silent --show-error --max-time 80 --output /dev/null --write-out '%{http_code}' https://tarot-bot-o407.onrender.com/telegram) || code=000
+            echo "Render GET returned $code"
+            if [[ "$code" == 405 ]]; then exit 0; fi
+            sleep 5
+          done
+          exit 1
